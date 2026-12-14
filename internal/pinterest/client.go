@@ -84,6 +84,13 @@ type Client struct {
 
 func NewClient() *Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	// Since 2026-12-15 Pinterest answers Go's HTTP/2 with 403. HTTP/1.1 works, and
+	// so does HTTP/2 from curl and Node.
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	if t.TLSClientConfig != nil {
+		t.TLSClientConfig.NextProtos = nil // Clone can leave h2 in the TLS handshake.
+	}
 	t.MaxIdleConnsPerHost = 16
 	t.ResponseHeaderTimeout = 30 * time.Second
 	return newClient(t, time.Second)

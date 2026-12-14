@@ -2,10 +2,13 @@ package pinterest
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -29,6 +32,30 @@ func pin(n int) string {
 }
 
 var search = Ref{Kind: Search, Query: "x"}
+
+func TestPinterestUsesHTTP11(t *testing.T) {
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Proto != "HTTP/1.1" {
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	defer s.Close()
+
+	c := NewClient()
+	tr := c.http.Transport.(*http.Transport)
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.RootCAs = x509.NewCertPool()
+	tr.TLSClientConfig.RootCAs.AddCert(s.Certificate())
+	resp, err := c.get(t.Context(), s.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
 
 func TestPaging(t *testing.T) {
 	c := NewTestClient(fake(func(r *http.Request) (int, string, http.Header) {
