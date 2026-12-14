@@ -1,6 +1,9 @@
 package pinterest
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 // Everything Pinterest can change lives in this file. If `pin doctor` reports
 // a broken endpoint, start here.
@@ -118,6 +121,21 @@ type rawPin struct {
 			} `json:"blocks"`
 		} `json:"pages"`
 	}] `json:"story_pin_data"`
+	Carousel loose[struct {
+		Slots []struct {
+			Images loose[map[string]rawMedia] `json:"images"`
+			Videos loose[*rawVideo]           `json:"videos"`
+		} `json:"carousel_slots"`
+	}] `json:"carousel_data"`
+}
+
+// sizeDir is the folder that sets an image's size, as in /736x/ab/cd/ef/ID.jpg.
+var sizeDir = regexp.MustCompile(`^https://i\.pinimg\.com/[0-9]+x[0-9]*/`)
+
+// fullSize turns a resized image link into the original. Slides only list
+// resized ones.
+func fullSize(link string) string {
+	return sizeDir.ReplaceAllString(link, "https://i.pinimg.com/originals/")
 }
 
 // loose holds a T, or the zero value if the JSON has another type.

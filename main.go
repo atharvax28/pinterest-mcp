@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,7 +38,10 @@ Options
   -n <number>    how many to list (default 25) or save (default all)
   -skip <number> skip this many when listing
   -json          print a list as JSON
+  -save          with search: save the results instead of listing them
   -d <folder>    where to save (default: current folder)
+  -in <name>     category folder inside it, such as wallpapers or posters/batman
+                 (default: named after the search or board; links go to unsorted)
 `
 
 type usageError struct{ error }
@@ -66,7 +70,9 @@ func run(ctx context.Context, c *pinterest.Client, args []string, out, log io.Wr
 	n := fs.Int("n", -1, "")
 	skip := fs.Int("skip", 0, "")
 	asJSON := fs.Bool("json", false, "")
-	dir := fs.String("d", ".", "")
+	saveAll := fs.Bool("save", false, "")
+	dir := fs.String("d", "", "")
+	category := fs.String("in", "", "")
 
 	// Options may come before or after the links.
 	var rest []string
@@ -83,6 +89,15 @@ func run(ctx context.Context, c *pinterest.Client, args []string, out, log io.Wr
 		}
 	}
 
+	saveTo := func(refs []pinterest.Ref, limit, skip int) error {
+		rep, err := save.Save(ctx, c, refs, cmp.Or(*dir, "."), *category, limit, skip, func(s string) { fmt.Fprintln(log, s) })
+		fmt.Fprint(out, reportText(rep))
+		if err == nil && len(rep.Failed) > 0 {
+			err = fmt.Errorf("%d could not be saved", len(rep.Failed))
+		}
+		return err
+	}
+
 	switch args[0] {
 	case "search", "browse":
 		words := strings.TrimSpace(strings.Join(rest, " "))
@@ -95,6 +110,18 @@ func run(ctx context.Context, c *pinterest.Client, args []string, out, log io.Wr
 			if r, err = pinterest.ParseRef(words); err != nil {
 				return usageError{err}
 			}
+		}
+		switch {
+		case *saveAll && args[0] == "browse":
+			return usageError{errors.New("-save works with search; for a link, use pin save <link>")}
+		case *saveAll && *asJSON:
+			return usageError{errors.New("use -save or -json, not both")}
+		case *saveAll:
+			limit := bound(*n, 25, 5000)
+			fmt.Fprintf(log, "saving up to %d results for %q\n", limit, words)
+			return saveTo([]pinterest.Ref{r}, limit, max(*skip, 0))
+		case *dir != "" || *category != "":
+			return usageError{errors.New("-d and -in need -save; without it nothing is saved")}
 		}
 		l, err := c.List(ctx, r, bound(*n, 25, 5000), max(*skip, 0))
 		if err != nil {
@@ -117,12 +144,7 @@ func run(ctx context.Context, c *pinterest.Client, args []string, out, log io.Wr
 		if err != nil {
 			return usageError{err}
 		}
-		rep, err := save.Save(ctx, c, refs, *dir, max(*n, 0), func(s string) { fmt.Fprintln(log, s) })
-		fmt.Fprint(out, reportText(rep))
-		if err == nil && len(rep.Failed) > 0 {
-			err = fmt.Errorf("%d could not be saved", len(rep.Failed))
-		}
-		return err
+		return saveTo(refs, max(*n, 0), 0)
 
 	case "doctor":
 		return doctor(ctx, c, out)

@@ -32,14 +32,30 @@ type Pin struct {
 	Image  string `json:"image,omitempty"` // original size
 	Thumb  string `json:"thumb,omitempty"`
 	Video  string `json:"video,omitempty"`
+
+	// Slides is the whole carousel, in order, cover included.
+	Slides []Slide `json:"slides,omitempty"`
+}
+
+type Slide struct {
+	Image string `json:"image,omitempty"` // original size
+	Thumb string `json:"thumb,omitempty"`
+	Video string `json:"video,omitempty"`
 }
 
 // Media is the link worth saving: the video if there is one, else the image.
-func (p Pin) Media() string {
-	if p.Video != "" {
-		return p.Video
+func (s Slide) Media() string { return first(s.Video, s.Image) }
+
+// Files are the links worth saving: every slide, or the one image or video.
+func (p Pin) Files() []string {
+	if len(p.Slides) == 0 {
+		return []string{first(p.Video, p.Image)}
 	}
-	return p.Image
+	links := make([]string, len(p.Slides))
+	for i, s := range p.Slides {
+		links[i] = s.Media()
+	}
+	return links
 }
 
 // Item is a board on a profile, or a section on a board.
@@ -51,6 +67,7 @@ type Item struct {
 
 type Listing struct {
 	Kind     Kind   `json:"kind"`
+	Ref      Ref    `json:"-"` // what was listed, after following a pin.it link
 	Title    string `json:"title,omitempty"`
 	Total    int    `json:"total,omitempty"` // Pinterest's own pin count, when it gives one
 	Boards   []Item `json:"boards,omitempty"`
@@ -101,8 +118,8 @@ func (c *Client) List(ctx context.Context, r Ref, limit, skip int) (Listing, err
 
 // Walk is List for saving: it hands over each pin as soon as it is known, with
 // the listing so far. A board's sections are already in it.
-func (c *Client) Walk(ctx context.Context, r Ref, limit int, emit func(Listing, Pin)) (Listing, error) {
-	return c.walk(ctx, r, limit, 0, emit)
+func (c *Client) Walk(ctx context.Context, r Ref, limit, skip int, emit func(Listing, Pin)) (Listing, error) {
+	return c.walk(ctx, r, limit, skip, emit)
 }
 
 func (c *Client) walk(ctx context.Context, r Ref, limit, skip int, emit func(Listing, Pin)) (Listing, error) {
@@ -112,7 +129,7 @@ func (c *Client) walk(ctx context.Context, r Ref, limit, skip int, emit func(Lis
 			return Listing{}, err
 		}
 	}
-	l := Listing{Kind: r.Kind}
+	l := Listing{Kind: r.Kind, Ref: r}
 	switch r.Kind {
 	case Media:
 		p := Pin{Image: r.URL}
@@ -198,10 +215,14 @@ func (c *Client) Fetch(ctx context.Context, mediaURL string) (io.ReadCloser, str
 		return nil, "", err
 	}
 	resp, err := c.get(ctx, mediaURL, nil)
-	if errors.Is(err, ErrBlocked) && strings.HasSuffix(mediaURL, ".png") {
-		// Some originals are listed as .png but stored as .jpg.
-		if r, e := c.get(ctx, strings.TrimSuffix(mediaURL, "png")+"jpg", nil); e == nil {
-			resp, err = r, nil
+	if errors.Is(err, ErrBlocked) {
+		// Some originals are listed as .png but stored as .jpg, or the reverse.
+		for ext, other := range map[string]string{".png": ".jpg", ".jpg": ".png"} {
+			if base, ok := strings.CutSuffix(mediaURL, ext); ok {
+				if r, e := c.get(ctx, base+other, nil); e == nil {
+					resp, err = r, nil
+				}
+			}
 		}
 	}
 	if errors.Is(err, ErrBlocked) {
@@ -419,14 +440,7 @@ func (c *Client) get(ctx context.Context, link string, h http.Header) (*http.Res
 }
 
 func (r rawPin) pin() (Pin, bool) {
-	orig := r.Images.v["orig"]
-	if orig.URL == "" {
-		for _, m := range r.Images.v {
-			if m.Width > orig.Width {
-				orig = m
-			}
-		}
-	}
+	orig := largest(r.Images.v)
 	p := Pin{
 		ID: r.ID.v, Link: r.Link.v, Color: r.DominantColor.v,
 		Title: first(r.Title.v, r.GridTitle.v, r.Description.v),
@@ -442,7 +456,27 @@ func (r rawPin) pin() (Pin, bool) {
 			}
 		}
 	}
-	return p, p.Media() != ""
+	for _, s := range r.Carousel.v.Slots {
+		img := largest(s.Images.v).URL
+		slide := Slide{Image: fullSize(img), Thumb: first(s.Images.v["236x"].URL, img), Video: s.Videos.v.best()}
+		if slide.Media() != "" {
+			p.Slides = append(p.Slides, slide)
+		}
+	}
+	return p, p.Files()[0] != ""
+}
+
+// largest is the original, or the widest size there is.
+func largest(sizes map[string]rawMedia) rawMedia {
+	best := sizes["orig"]
+	if best.URL == "" {
+		for _, m := range sizes {
+			if m.Width > best.Width {
+				best = m
+			}
+		}
+	}
+	return best
 }
 
 // best prefers the widest mp4, then the H.264 stream, then any stream. Equal

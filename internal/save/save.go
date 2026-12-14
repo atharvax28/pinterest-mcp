@@ -33,6 +33,7 @@ type Failure struct {
 
 type Report struct {
 	Dir     string    `json:"dir"`
+	Folders []string  `json:"folders"`  // every top folder in Dir, to reuse as categories
 	Saved   []string  `json:"saved"`    // paths inside Dir
 	Skipped int       `json:"skipped"`  // already in Dir, or repeated in this run
 	NoMedia int       `json:"no_media"` // pins without a usable image or video
@@ -46,10 +47,13 @@ var (
 	savedID = regexp.MustCompile(`__([0-9a-f]{32})\.[a-z0-9]+$`)
 )
 
-// Save downloads everything refs point at into dir. A board's sections go into
-// subfolders. limit applies to each board, section or search; 0 means all.
-// progress may be nil.
-func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir string, limit int, progress func(string)) (Report, error) {
+// Save downloads everything refs point at into a folder inside dir: category if
+// given, else one named after the search or board, else "unsorted". A board's
+// sections go into subfolders, and a carousel saves every slide. limit counts pins, not files,
+// and applies to each board, section or search; 0 means all. skip drops that
+// many pins from the start of each ref, but not of its sections. progress may
+// be nil.
+func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir, category string, limit, skip int, progress func(string)) (Report, error) {
 	rep := Report{Dir: dir, Saved: []string{}}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return rep, err
@@ -73,8 +77,7 @@ func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir st
 		rep.Failed = append(rep.Failed, Failure{link, err.Error()})
 		progress(fmt.Sprintf("failed %s: %v", link, err))
 	}
-	queue := func(sub string, p pinterest.Pin) {
-		link := p.Media()
+	queueFile := func(link, name string) {
 		id, err := idOf(link)
 		if err != nil {
 			fail(link, err)
@@ -85,7 +88,7 @@ func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir st
 			return
 		}
 		have[id] = true
-		rel := filepath.Join(sub, slug(p.Title, p.Alt)+"__"+id)
+		rel := name + "__" + id
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -104,8 +107,18 @@ func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir st
 			progress(fmt.Sprintf("%d saved: %s", len(rep.Saved), rel+ext))
 		})
 	}
-	walk := func(r pinterest.Ref, label string, emit func(pinterest.Listing, pinterest.Pin)) pinterest.Listing {
-		l, err := c.Walk(ctx, r, limit, emit)
+	queue := func(sub string, p pinterest.Pin) {
+		name := filepath.Join(sub, slug(p.Title, p.Alt))
+		if len(p.Slides) == 0 {
+			queueFile(p.Files()[0], name)
+			return
+		}
+		for i, link := range p.Files() {
+			queueFile(link, fmt.Sprintf("%s-%02d", name, i+1)) // keeps the carousel in order
+		}
+	}
+	walk := func(r pinterest.Ref, label string, skip int, emit func(pinterest.Listing, pinterest.Pin)) pinterest.Listing {
+		l, err := c.Walk(ctx, r, limit, skip, emit)
 		rep.NoMedia += l.NoMedia
 		if err != nil {
 			fail(label, err)
@@ -117,6 +130,12 @@ func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir st
 	}
 
 	for _, r := range refs {
+		folder := func(l pinterest.Listing) string {
+			if category != "" {
+				return categoryPath(category)
+			}
+			return folderFor(l.Ref)
+		}
 		// Sections go first: the board's own feed repeats their pins.
 		sectionsDone := false
 		sections := func(l pinterest.Listing) {
@@ -130,12 +149,14 @@ func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir st
 					fail(s.Ref, err)
 					continue
 				}
-				walk(sr, s.Ref, func(_ pinterest.Listing, p pinterest.Pin) { queue(slug(s.Name, "section"), p) })
+				walk(sr, s.Ref, 0, func(_ pinterest.Listing, p pinterest.Pin) {
+					queue(filepath.Join(folder(l), slug(s.Name, "section")), p)
+				})
 			}
 		}
-		l := walk(r, r.String(), func(l pinterest.Listing, p pinterest.Pin) {
+		l := walk(r, r.String(), skip, func(l pinterest.Listing, p pinterest.Pin) {
 			sections(l)
-			queue("", p)
+			queue(folder(l), p)
 		})
 		sections(l) // a board may have pins only in its sections
 		if l.Kind == pinterest.Profile && len(l.Boards) > 0 {
@@ -144,7 +165,37 @@ func Save(ctx context.Context, c *pinterest.Client, refs []pinterest.Ref, dir st
 	}
 	wg.Wait()
 	sort.Strings(rep.Saved)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				rep.Folders = append(rep.Folders, e.Name())
+			}
+		}
+	}
 	return rep, ctx.Err()
+}
+
+// folderFor names the folder after where the pins came from.
+func folderFor(r pinterest.Ref) string {
+	switch r.Kind {
+	case pinterest.Search:
+		return slug(r.Query)
+	case pinterest.Board:
+		return slug(r.User + " " + r.Board)
+	case pinterest.Section:
+		return filepath.Join(slug(r.User+" "+r.Board), slug(r.Section))
+	}
+	return "unsorted"
+}
+
+// categoryPath allows nested categories such as posters/batman and nothing
+// that could leave the folder.
+func categoryPath(category string) string {
+	var parts []string
+	for _, p := range strings.FieldsFunc(category, func(r rune) bool { return r == '/' || r == '\\' }) {
+		parts = append(parts, slug(p))
+	}
+	return filepath.Join(parts...)
 }
 
 func idsIn(dir string) (map[string]bool, error) {

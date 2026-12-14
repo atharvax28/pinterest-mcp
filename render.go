@@ -45,6 +45,12 @@ func listingText(l pinterest.Listing, skip int) string {
 		if p.Video != "" {
 			fmt.Fprintf(&b, "   video: %s\n", p.Video)
 		}
+		if len(p.Slides) > 0 {
+			fmt.Fprintf(&b, "   carousel, %d slides:\n", len(p.Slides))
+			for _, link := range p.Files() {
+				fmt.Fprintf(&b, "     %s\n", link)
+			}
+		}
 		if p.Link != "" {
 			fmt.Fprintf(&b, "   source: %s\n", p.Link)
 		}
@@ -64,6 +70,9 @@ func listingText(l pinterest.Listing, skip int) string {
 func reportText(r save.Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Saved %d, skipped %d (already there or repeated), failed %d.\nFolder: %s\n", len(r.Saved), r.Skipped, len(r.Failed), r.Dir)
+	if len(r.Folders) > 0 {
+		fmt.Fprintf(&b, "Categories there now: %s\n", strings.Join(r.Folders, ", "))
+	}
 	if r.NoMedia > 0 {
 		fmt.Fprintf(&b, "%d pins had no usable image or video.\n", r.NoMedia)
 	}
